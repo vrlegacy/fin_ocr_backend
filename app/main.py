@@ -1,12 +1,24 @@
-from fastapi import FastAPI
+import logging
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.database import engine
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from app.database import engine, get_db
 from app import models
 from app.routers import auth, expenses, ocr
 from app.config import settings
 
-# Create tables in Database (Supabase PostgreSQL / Local SQLite)
-models.Base.metadata.create_all(bind=engine)
+logger = logging.getLogger("uvicorn.error")
+
+# Create tables in Database (Supabase PostgreSQL / Local SQLite).
+# Don't let a database outage stop the server from booting: the API still
+# binds its port, and /health reports the database error instead.
+try:
+    models.Base.metadata.create_all(bind=engine)
+except Exception as exc:
+    logger.error("Database unavailable at startup, tables not created: %s", exc)
 
 app = FastAPI(
     title="Finch Finance Backend API",
@@ -47,3 +59,15 @@ def read_root():
         "status": "healthy",
         "service": "Finch Finance Backend API"
     }
+
+@app.get("/health")
+def health(db: Session = Depends(get_db)):
+    """Liveness + database check. Used by uptime monitoring; the query also
+    counts as database activity, which keeps a free-tier Supabase project
+    from being paused."""
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.error("Health check database query failed: %s", exc)
+        return JSONResponse(status_code=503, content={"status": "error", "db": "unreachable"})
+    return {"status": "ok", "db": "ok"}
